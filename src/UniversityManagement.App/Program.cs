@@ -22,8 +22,8 @@ Console.WriteLine();
 
 // 2. Domain model
 Console.WriteLine("=== Courses ===");
-var oop = new Course("Object-Oriented Programming", 5, new PercentageGradingStrategy());
-var pe = new Course("Physical Education", 2, new PassFailGradingStrategy());
+var oop = new Course(new CourseCode("CS", 201), "Object-Oriented Programming", 5, new PercentageGradingStrategy());
+var pe = new Course(new CourseCode("PE", 101), "Physical Education", 2, new PassFailGradingStrategy());
 
 oop.AddAssignment(new Assignment("Lab 1: Git", new DateOnly(2026, 12, 10)));
 oop.AddAssignment(new Assignment("Lab 2: OOP", new DateOnly(2026, 12, 17)));
@@ -56,7 +56,7 @@ Try("Enroll Ivan twice", () => oop.EnrollStudent(ivan));
 Try("Grade 150", () => olhaOop.AssignGrade(150));
 Try("Change grade after completion", () => ivanOop.AssignGrade(50));
 Try("Remove completed student", () => oop.RemoveStudent(ivan));
-Try("Course with 0 credits", () => new Course("Empty", 0, new PassFailGradingStrategy()));
+Try("Course with 0 credits", () => new Course(new CourseCode("XX", 100), "Empty", 0, new PassFailGradingStrategy()));
 
 static void Try(string action, Action operation)
 {

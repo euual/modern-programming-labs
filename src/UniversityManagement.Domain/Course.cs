@@ -5,6 +5,7 @@ public class Course : Entity
     private readonly List<Enrollment> _enrollments = [];
     private readonly List<Assignment> _assignments = [];
 
+    public CourseCode Code { get; }
     public string Title { get; }
     public int Credits { get; }
     public IGradingStrategy GradingStrategy { get; }
@@ -12,13 +13,15 @@ public class Course : Entity
     public IReadOnlyCollection<Enrollment> Enrollments => _enrollments.AsReadOnly();
     public IReadOnlyCollection<Assignment> Assignments => _assignments.AsReadOnly();
 
-    public Course(string title, int credits, IGradingStrategy gradingStrategy)
+    public Course(CourseCode code, string title, int credits, IGradingStrategy gradingStrategy)
     {
+        ArgumentNullException.ThrowIfNull(code);
         if (string.IsNullOrWhiteSpace(title))
             throw new ArgumentException("Course title is required.", nameof(title));
         if (credits <= 0)
             throw new ArgumentOutOfRangeException(nameof(credits), "Credits must be greater than 0.");
 
+        Code = code;
         Title = title;
         Credits = credits;
         GradingStrategy = gradingStrategy ?? throw new ArgumentNullException(nameof(gradingStrategy));
@@ -59,5 +62,5 @@ public class Course : Entity
         _assignments.Add(assignment);
     }
 
-    public override string ToString() => $"{Title} ({Credits} credits, {GradingStrategy.Name})";
+    public override string ToString() => $"{Code} {Title} ({Credits} credits, {GradingStrategy.Name})";
 }
