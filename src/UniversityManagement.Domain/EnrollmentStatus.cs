@@ -3,5 +3,7 @@ namespace UniversityManagement.Domain;
 public enum EnrollmentStatus
 {
     Active,
-    Completed
+    Completed,
+    Failed,
+    Cancelled
 }

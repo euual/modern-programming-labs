@@ -43,8 +43,8 @@ public class Course : Entity
         var enrollment = _enrollments.FirstOrDefault(e => e.Student.Id == student.Id)
             ?? throw new InvalidOperationException($"{student} is not enrolled in {Title}.");
 
-        if (enrollment.Status == EnrollmentStatus.Completed)
-            throw new InvalidOperationException("Completed enrollment cannot be removed.");
+        if (enrollment.Status is EnrollmentStatus.Completed or EnrollmentStatus.Failed)
+            throw new InvalidOperationException("Finished enrollment cannot be removed.");
 
         _enrollments.Remove(enrollment);
     }
