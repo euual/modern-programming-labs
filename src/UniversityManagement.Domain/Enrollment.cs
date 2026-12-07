@@ -18,9 +18,9 @@ public class Enrollment : Entity
 
     public void AssignGrade(decimal score)
     {
-        if (Status == EnrollmentStatus.Completed)
-            throw new InvalidOperationException("Cannot change grade of a completed enrollment.");
-        if (score < MinScore || score > MaxScore)
+        if (Status != EnrollmentStatus.Active)
+            throw new InvalidOperationException($"Cannot change grade: enrollment is {Status}.");
+        if (score is < MinScore or > MaxScore)
             throw new ArgumentOutOfRangeException(nameof(score), $"Score must be between {MinScore} and {MaxScore}.");
 
         Score = score;
@@ -28,13 +28,36 @@ public class Enrollment : Entity
 
     public void Complete()
     {
-        if (Status == EnrollmentStatus.Completed)
-            throw new InvalidOperationException("Enrollment is already completed.");
-        if (Score is null)
+        if (Status != EnrollmentStatus.Active)
+            throw new InvalidOperationException($"Cannot complete: enrollment is {Status}.");
+        if (Score is not decimal score)
             throw new InvalidOperationException("Cannot complete enrollment without a grade.");
 
-        Status = EnrollmentStatus.Completed;
+        Status = Course.GradingStrategy.IsPassed(score)
+            ? EnrollmentStatus.Completed
+            : EnrollmentStatus.Failed;
     }
+
+    public void Cancel()
+    {
+        if (Status != EnrollmentStatus.Active)
+            throw new InvalidOperationException($"Only active enrollment can be cancelled (current: {Status}).");
+
+        Status = EnrollmentStatus.Cancelled;
+    }
+
+    public GradeCategory? Category => Score is null ? null : GradeScale.GetCategory(Score.Value);
+
+    public bool IsHonors => this is { Status: EnrollmentStatus.Completed, Score: >= 90 };
+
+    public string GetEnrollmentStatusDescription() => Status switch
+    {
+        EnrollmentStatus.Active => "Student is studying the course",
+        EnrollmentStatus.Completed => "Course successfully completed",
+        EnrollmentStatus.Failed => "Course failed, retake required",
+        EnrollmentStatus.Cancelled => "Enrollment was cancelled",
+        _ => "Unknown status"
+    };
 
     public string FinalGrade => Score is null
         ? "no grade"
