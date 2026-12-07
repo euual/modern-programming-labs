@@ -13,22 +13,34 @@ public class GradingService
 
     public void AssignGrade(Enrollment enrollment, decimal rawScore, Func<double, double>? bonusPolicy = null)
     {
+        // 1. Validate arguments
         ArgumentNullException.ThrowIfNull(enrollment);
-        if (rawScore is < Enrollment.MinScore or > Enrollment.MaxScore)
-            throw new ArgumentOutOfRangeException(nameof(rawScore), "Score must be between 0 and 100.");
+        ArgumentOutOfRangeException.ThrowIfLessThan(rawScore, Enrollment.MinScore);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(rawScore, Enrollment.MaxScore);
 
+        // 2. Validate state of the object
+        if (enrollment.Status != EnrollmentStatus.Active)
+            throw new InvalidOperationException(
+                $"Cannot assign grade: enrollment of {enrollment.Student} in {enrollment.Course.Code} is {enrollment.Status}.");
+
+        // 3. Change state (only after all checks)
         var policy = bonusPolicy ?? BonusPolicies.NoBonus;
         var finalScore = (decimal)Math.Round(Math.Clamp(policy((double)rawScore), 0, 100), 2);
 
         enrollment.AssignGrade(finalScore);
         _log($"Grade {finalScore} (raw {rawScore}) assigned to {enrollment.Student} in {enrollment.Course.Code}");
 
+        // 4. Raise the success event last: it is never raised if anything above threw
         OnGradeAssigned(new GradeAssignedEventArgs(enrollment, rawScore, finalScore));
     }
 
     public void Complete(Enrollment enrollment)
     {
         ArgumentNullException.ThrowIfNull(enrollment);
+        if (enrollment.Status != EnrollmentStatus.Active)
+            throw new InvalidOperationException(
+                $"Cannot complete: enrollment of {enrollment.Student} in {enrollment.Course.Code} is {enrollment.Status}.");
+
         enrollment.Complete();
         _log($"{enrollment.Student} finished {enrollment.Course.Code}: {enrollment.Status}");
     }
