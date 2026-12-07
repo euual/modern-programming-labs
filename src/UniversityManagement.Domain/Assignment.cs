@@ -7,10 +7,11 @@ public class Assignment : Entity
 
     public Assignment(string title, DateOnly dueDate)
     {
-        if (string.IsNullOrWhiteSpace(title))
-            throw new ArgumentException("Assignment title is required.", nameof(title));
+        ArgumentException.ThrowIfNullOrWhiteSpace(title);
+        if (dueDate == default)
+            throw new ArgumentException("Due date is required.", nameof(dueDate));
 
-        Title = title;
+        Title = title.Trim();
         DueDate = dueDate;
     }
 
