@@ -2,6 +2,8 @@ namespace UniversityManagement.Domain;
 
 public class Course : Entity
 {
+    public const int MaxCredits = 30;
+
     private readonly List<Enrollment> _enrollments = [];
     private readonly List<Assignment> _assignments = [];
 
@@ -16,15 +18,15 @@ public class Course : Entity
     public Course(CourseCode code, string title, int credits, IGradingStrategy gradingStrategy)
     {
         ArgumentNullException.ThrowIfNull(code);
-        if (string.IsNullOrWhiteSpace(title))
-            throw new ArgumentException("Course title is required.", nameof(title));
-        if (credits <= 0)
-            throw new ArgumentOutOfRangeException(nameof(credits), "Credits must be greater than 0.");
+        ArgumentException.ThrowIfNullOrWhiteSpace(title);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(credits);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(credits, MaxCredits);
+        ArgumentNullException.ThrowIfNull(gradingStrategy);
 
         Code = code;
-        Title = title;
+        Title = title.Trim();
         Credits = credits;
-        GradingStrategy = gradingStrategy ?? throw new ArgumentNullException(nameof(gradingStrategy));
+        GradingStrategy = gradingStrategy;
     }
 
     public Enrollment EnrollStudent(Student student)
@@ -32,7 +34,9 @@ public class Course : Entity
         ArgumentNullException.ThrowIfNull(student);
 
         if (_enrollments.Any(e => e.Student.Id == student.Id))
-            throw new InvalidOperationException($"{student} is already enrolled in {Title}.");
+            throw new DomainRuleViolationException(
+                "UniqueEnrollment",
+                $"{student} is already enrolled in {Code} {Title}.");
 
         var enrollment = new Enrollment(student, this);
         _enrollments.Add(enrollment);
