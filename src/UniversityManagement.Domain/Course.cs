@@ -34,7 +34,9 @@ public class Course : Entity
         ArgumentNullException.ThrowIfNull(student);
 
         if (_enrollments.Any(e => e.Student.Id == student.Id))
-            throw new InvalidOperationException($"{student} is already enrolled in {Title}.");
+            throw new DomainRuleViolationException(
+                "UniqueEnrollment",
+                $"{student} is already enrolled in {Code} {Title}.");
 
         var enrollment = new Enrollment(student, this);
         _enrollments.Add(enrollment);
