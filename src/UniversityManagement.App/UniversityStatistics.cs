@@ -31,6 +31,11 @@ public class UniversityStatistics
         .GroupBy(e => e.Student)
         .Select(g => new StudentAverage(g.Key, Math.Round(g.Average(e => e.Score!.Value), 2)));
 
+    // Average grade of every student, lowest first
+    public List<StudentAverage> GetStudentAverages() => StudentAverages
+        .OrderBy(s => s.Average)
+        .ToList();
+
     // 2. Students with average grade > 80
     public List<StudentAverage> GetStudentsWithAverageAbove(decimal threshold) => StudentAverages
         .Where(s => s.Average > threshold)
