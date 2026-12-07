@@ -2,19 +2,28 @@ namespace UniversityManagement.Domain;
 
 public class Student : Entity
 {
-    public string FullName { get; }
-    public string Email { get; }
+    private readonly string _name = string.Empty;
+    private readonly string _email = string.Empty;
 
-    public Student(string fullName, string email)
+    public required string Name
     {
-        if (string.IsNullOrWhiteSpace(fullName))
-            throw new ArgumentException("Student name is required.", nameof(fullName));
-        if (string.IsNullOrWhiteSpace(email) || !email.Contains('@'))
-            throw new ArgumentException("Email is invalid.", nameof(email));
-
-        FullName = fullName;
-        Email = email;
+        get => _name;
+        init => _name = !string.IsNullOrWhiteSpace(value)
+            ? value
+            : throw new ArgumentException("Student name is required.", nameof(Name));
     }
+
+    public required string Email
+    {
+        get => _email;
+        init => _email = value is not null && value.Contains('@')
+            ? value
+            : throw new ArgumentException("Email is invalid.", nameof(Email));
+    }
+
+    public string? MiddleName { get; init; }
+
+    public string FullName => MiddleName is null ? Name : $"{Name} {MiddleName}";
 
     public override string ToString() => FullName;
 }

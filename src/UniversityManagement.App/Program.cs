@@ -28,8 +28,8 @@ var pe = new Course(new CourseCode("PE", 101), "Physical Education", 2, new Pass
 oop.AddAssignment(new Assignment("Lab 1: Git", new DateOnly(2026, 12, 10)));
 oop.AddAssignment(new Assignment("Lab 2: OOP", new DateOnly(2026, 12, 17)));
 
-var ivan = new Student("Ivan Petrenko", "ivan@univ.edu");
-var olha = new Student("Olha Koval", "olha@univ.edu");
+var ivan = new Student { Name = "Petrenko Ivan", Email = "ivan@univ.edu", MiddleName = "Mykolaiovych" };
+var olha = new Student { Name = "Koval Olha", Email = "olha@univ.edu" };
 
 var ivanOop = oop.EnrollStudent(ivan);
 var olhaOop = oop.EnrollStudent(olha);
