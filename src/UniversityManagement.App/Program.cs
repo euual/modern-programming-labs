@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using Microsoft.Extensions.Configuration;
 using UniversityManagement.App;
 using UniversityManagement.App.Reports;
 using UniversityManagement.App.Storage;
@@ -14,10 +15,19 @@ Console.WriteLine($"Variant: {DomainInfo.Variant}");
 Console.WriteLine($"Domain: {DomainInfo.Name}");
 Console.WriteLine($".NET: {Environment.Version.Major}");
 
-// 1. Report file path
-Header("1. Report file path");
-var filePath = Path.Combine(AppContext.BaseDirectory, "data", "enrollment-report.json");
-Console.WriteLine($"  Full path = {filePath}");
+// 1. Configuration from appsettings.json
+Header("1. Configuration (appsettings.json)");
+var configFile = Path.Combine(AppContext.BaseDirectory, "appsettings.json");
+var config = new ConfigurationBuilder()
+    .AddJsonFile(configFile, optional: false)
+    .Build();
+
+var relativePath = config["Storage:FilePath"]
+    ?? throw new InvalidOperationException("Storage:FilePath is not configured.");
+var filePath = Path.Combine(AppContext.BaseDirectory, relativePath);
+
+Console.WriteLine($"  Storage:FilePath      = {relativePath}");
+Console.WriteLine($"  Full path             = {filePath}");
 
 // 2. Domain data -> report (DTO)
 Header("2. Build report from domain data");
