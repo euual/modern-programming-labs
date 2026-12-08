@@ -1,9 +1,9 @@
+using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.Configuration;
 using UniversityManagement.App;
-using UniversityManagement.App.Reports;
-using UniversityManagement.App.Storage;
+using UniversityManagement.App.External;
 using UniversityManagement.Domain;
 
 Console.OutputEncoding = Encoding.UTF8;
@@ -15,118 +15,120 @@ Console.WriteLine($"Variant: {DomainInfo.Variant}");
 Console.WriteLine($"Domain: {DomainInfo.Name}");
 Console.WriteLine($".NET: {Environment.Version.Major}");
 
-// 1. Configuration from appsettings.json
-Header("1. Configuration (appsettings.json)");
-var configFile = Path.Combine(AppContext.BaseDirectory, "appsettings.json");
+// Configuration: ExternalApi section in appsettings.json
 var config = new ConfigurationBuilder()
-    .AddJsonFile(configFile, optional: false)
+    .AddJsonFile(Path.Combine(AppContext.BaseDirectory, "appsettings.json"), optional: false)
     .Build();
 
-var relativePath = config["Storage:FilePath"]
-    ?? throw new InvalidOperationException("Storage:FilePath is not configured.");
-var writeIndented = !bool.TryParse(config["Storage:WriteIndented"], out var indented) || indented;
-var filePath = Path.Combine(AppContext.BaseDirectory, relativePath);
+var baseUrl = config["ExternalApi:BaseUrl"]
+    ?? throw new InvalidOperationException("ExternalApi:BaseUrl is not configured.");
+var timeoutSeconds = int.TryParse(config["ExternalApi:TimeoutSeconds"], out var seconds) && seconds > 0
+    ? seconds
+    : 10;
+var timeout = TimeSpan.FromSeconds(timeoutSeconds);
 
-Console.WriteLine($"  Storage:FilePath      = {relativePath}");
-Console.WriteLine($"  Storage:WriteIndented = {writeIndented}");
-Console.WriteLine($"  Full path             = {filePath}");
-
-// 2. Domain data -> report (DTO)
-Header("2. Build report from domain data");
-var students = new InMemoryRepository<Student>();
+// University data: must stay unchanged after loading external contacts
 var courses = new InMemoryRepository<Course>();
+var students = new InMemoryRepository<Student>();
 students.AddRange(TestData.CreateStudents());
 courses.AddRange(TestData.CreateCourses());
 TestData.EnrollStudents(students.GetAll().ToList(), courses.GetAll().ToList());
+var enrollmentsBefore = courses.GetAll().Sum(c => c.Enrollments.Count);
 
-var reports = EnrollmentReportBuilder.Build(courses.GetAll());
-Console.WriteLine($"  Report records: {reports.Count}");
+// One HttpClient for all requests
+using var httpClient = new HttpClient { BaseAddress = new Uri(baseUrl) };
+var contactsClient = new ExternalContactsClient(httpClient);
+int[] ids = [1, 2, 3];
 
-// 3. Save to JSON file
-Header("3. Save report to JSON");
-var storage = new JsonReportStorage(filePath, writeIndented);
-if (await TrySaveAsync(storage, reports))
+// 1. Load three contacts concurrently
+Header("1. Student contacts directory (Task.WhenAll)");
+Console.WriteLine($"API: {baseUrl}, timeout: {timeoutSeconds} s");
+Console.WriteLine("Loading external contacts...");
+
+using (var cts = new CancellationTokenSource(timeout))
 {
-    Console.WriteLine($"  Saved {reports.Count} records, file size {new FileInfo(storage.FilePath).Length} bytes");
-    Console.WriteLine($"  Open in editor:  code \"{storage.FilePath}\"");
-    Console.WriteLine("  First lines of the file:");
-    foreach (var line in File.ReadLines(storage.FilePath).Take(9))
-        Console.WriteLine($"    {(line.Length > 100 ? line[..100] + " ..." : line)}");
+    var stopwatch = Stopwatch.StartNew();
+    var contacts = await SafeAsync("Load contacts", () => contactsClient.GetUsersAsync(ids, cts.Token));
+    stopwatch.Stop();
+
+    if (contacts is not null)
+    {
+        Console.WriteLine($"Received: {contacts.Count}");
+        Console.WriteLine($"  {"External Id",-12} | {"Name",-25} | Email");
+        foreach (var c in contacts)
+            Console.WriteLine($"  {c.Id,-12} | {c.Name,-25} | {c.Email}");
+        Console.WriteLine($"Time: {stopwatch.ElapsedMilliseconds} ms");
+    }
 }
 
-// 4. Read the file back and print records
-Header("4. Load report from JSON");
-var loaded = await TryLoadAsync(storage);
-if (loaded is not null)
+// 2. Sequential vs concurrent
+Header("2. Sequential requests vs Task.WhenAll");
+using (var cts = new CancellationTokenSource(timeout))
 {
-    Console.WriteLine($"  {"Student",-30} {"Course",-7} {"Status",-10} {"Grade",-6} Passed");
-    foreach (var r in loaded)
-        Console.WriteLine($"  {r.StudentName,-30} {r.CourseCode,-7} {r.Status,-10} {r.FinalGrade?.ToString() ?? "-",-6} {(r.Passed ? "yes" : "no")}");
+    var sequentialTime = Stopwatch.StartNew();
+    var sequential = await SafeAsync("Sequential", () => contactsClient.GetUsersSequentiallyAsync(ids, cts.Token));
+    sequentialTime.Stop();
 
-    var successfullyCompleted = loaded.Count(r => r.Status == nameof(EnrollmentStatus.Completed) && r.Passed);
-    Console.WriteLine();
-    Console.WriteLine($"  Records loaded: {loaded.Count}");
-    Console.WriteLine($"  Successfully completed: {successfullyCompleted}");
+    var concurrentTime = Stopwatch.StartNew();
+    var concurrent = await SafeAsync("Task.WhenAll", () => contactsClient.GetUsersAsync(ids, cts.Token));
+    concurrentTime.Stop();
+
+    if (sequential is not null && concurrent is not null)
+    {
+        Console.WriteLine($"  3 sequential requests:      {sequentialTime.ElapsedMilliseconds,5} ms");
+        Console.WriteLine($"  3 requests with WhenAll:    {concurrentTime.ElapsedMilliseconds,5} ms");
+        Console.WriteLine("  Sequential time is roughly the sum of all requests, WhenAll is close to the slowest one.");
+        Console.WriteLine("  Results vary between runs: network delay, server load and connection reuse are different each time.");
+    }
 }
 
-// 5. Error handling: missing file and broken JSON
-Header("5. Error handling");
-var dataDirectory = Path.GetDirectoryName(filePath)!;
+// 3. Domain data is not changed by importing contacts
+Header("3. University data after import");
+var enrollmentsAfter = courses.GetAll().Sum(c => c.Enrollments.Count);
+Console.WriteLine($"  Enrollments before: {enrollmentsBefore}, after: {enrollmentsAfter}");
+Console.WriteLine("  External contacts are reference data only: nobody was enrolled to a Course.");
 
-Console.WriteLine("Missing file:");
-await TryLoadAsync(new JsonReportStorage(Path.Combine(dataDirectory, "missing.json")));
+// 4. Error handling
+Header("4. Error handling");
 
-Console.WriteLine("Broken JSON:");
-var brokenPath = Path.Combine(dataDirectory, "broken.json");
-await File.WriteAllTextAsync(brokenPath, "[ { \"studentName\": \"Koval Olha\", \"courseCode\": ");
-await TryLoadAsync(new JsonReportStorage(brokenPath));
+Console.WriteLine("Not existing user (id = 999):");
+using (var cts = new CancellationTokenSource(timeout))
+    await SafeAsync("GetUserAsync(999)", () => contactsClient.GetUserAsync(999, cts.Token));
+
+Console.WriteLine("Not existing server:");
+using (var badClient = new HttpClient { BaseAddress = new Uri("https://jsonplaceholder.invalid/") })
+using (var cts = new CancellationTokenSource(timeout))
+    await SafeAsync("GetUserAsync(1)", () => new ExternalContactsClient(badClient).GetUserAsync(1, cts.Token));
+
+Console.WriteLine("Timeout (1 ms):");
+using (var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(1)))
+    await SafeAsync("GetUsersAsync", () => contactsClient.GetUsersAsync(ids, cts.Token));
 
 Console.WriteLine();
 Console.WriteLine("Program finished without crashing.");
 
 // ---------- helpers ----------
 
-static async Task<bool> TrySaveAsync(JsonReportStorage storage, IReadOnlyCollection<EnrollmentReport> reports)
+static async Task<T?> SafeAsync<T>(string operation, Func<Task<T>> action)
 {
     try
     {
-        await storage.SaveAsync(reports);
-        return true;
+        return await action();
     }
-    catch (UnauthorizedAccessException ex)
+    catch (OperationCanceledException)
     {
-        Console.WriteLine($"  No access to file: {ex.Message}");
+        Console.WriteLine($"  {operation}: cancelled (timeout)");
     }
-    catch (IOException ex)
+    catch (HttpRequestException ex)
     {
-        Console.WriteLine($"  File error: {ex.Message}");
-    }
-    return false;
-}
-
-static async Task<List<EnrollmentReport>?> TryLoadAsync(JsonReportStorage storage)
-{
-    try
-    {
-        return await storage.LoadAsync();
-    }
-    catch (FileNotFoundException ex)
-    {
-        Console.WriteLine($"  Error: file not found -> {ex.FileName}");
+        var status = ex.StatusCode is null ? "no response" : $"{(int)ex.StatusCode} {ex.StatusCode}";
+        Console.WriteLine($"  {operation}: HTTP error ({status}) -> {ex.Message}");
     }
     catch (JsonException ex)
     {
-        Console.WriteLine($"  Error: invalid JSON -> {ex.Message}");
+        Console.WriteLine($"  {operation}: invalid JSON -> {ex.Message}");
     }
-    catch (UnauthorizedAccessException ex)
-    {
-        Console.WriteLine($"  Error: no access -> {ex.Message}");
-    }
-    catch (IOException ex)
-    {
-        Console.WriteLine($"  Error: file problem -> {ex.Message}");
-    }
-    return null;
+    return default;
 }
 
 static void Header(string title)
