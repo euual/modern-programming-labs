@@ -1,6 +1,9 @@
-using System.Globalization;
 using System.Text;
+using System.Text.Json;
+using Microsoft.Extensions.Configuration;
 using UniversityManagement.App;
+using UniversityManagement.App.Reports;
+using UniversityManagement.App.Storage;
 using UniversityManagement.Domain;
 
 Console.OutputEncoding = Encoding.UTF8;
@@ -12,150 +15,118 @@ Console.WriteLine($"Variant: {DomainInfo.Variant}");
 Console.WriteLine($"Domain: {DomainInfo.Name}");
 Console.WriteLine($".NET: {Environment.Version.Major}");
 
-Action<string> logger = message => Console.WriteLine($"[{DateTime.Now:HH:mm:ss}] {message}");
+// 1. Configuration from appsettings.json
+Header("1. Configuration (appsettings.json)");
+var configFile = Path.Combine(AppContext.BaseDirectory, "appsettings.json");
+var config = new ConfigurationBuilder()
+    .AddJsonFile(configFile, optional: false)
+    .Build();
 
-var gradingService = new GradingService(logger);
-var notificationService = new StudentNotificationService();
-var auditService = new AuditService();
-gradingService.GradeAssigned += notificationService.Handle;
-gradingService.GradeAssigned += auditService.Handle;
+var relativePath = config["Storage:FilePath"]
+    ?? throw new InvalidOperationException("Storage:FilePath is not configured.");
+var writeIndented = !bool.TryParse(config["Storage:WriteIndented"], out var indented) || indented;
+var filePath = Path.Combine(AppContext.BaseDirectory, relativePath);
 
-var oop = new Course(new CourseCode("CS", 201), "Object-Oriented Programming", 5, new PercentageGradingStrategy());
-var ivan = new Student { Name = "Petrenko Ivan", Email = "ivan@univ.edu", MiddleName = "Mykolaiovych" };
-var olha = new Student { Name = "Koval Olha", Email = "olha@univ.edu" };
-var ivanOop = oop.EnrollStudent(ivan);
-var olhaOop = oop.EnrollStudent(olha);
+Console.WriteLine($"  Storage:FilePath      = {relativePath}");
+Console.WriteLine($"  Storage:WriteIndented = {writeIndented}");
+Console.WriteLine($"  Full path             = {filePath}");
 
-// 1. Valid operations
-Header("1. Valid operations");
-Execute("AssignGrade(Petrenko Ivan, 88, +5 points)",
-    () => gradingService.AssignGrade(ivanOop, 88, BonusPolicies.PlusFivePoints), ivanOop);
-Execute("Complete(Petrenko Ivan)",
-    () => gradingService.Complete(ivanOop), ivanOop);
-Execute("AssignGrade(Koval Olha, 74)",
-    () => gradingService.AssignGrade(olhaOop, 74), olhaOop);
+// 2. Domain data -> report (DTO)
+Header("2. Build report from domain data");
+var students = new InMemoryRepository<Student>();
+var courses = new InMemoryRepository<Course>();
+students.AddRange(TestData.CreateStudents());
+courses.AddRange(TestData.CreateCourses());
+TestData.EnrollStudents(students.GetAll().ToList(), courses.GetAll().ToList());
 
-// 2. Invalid operations: state must stay the same, no GradeAssigned event
-Header("2. Invalid operations");
-Execute("AssignGrade(Koval Olha, 150)",
-    () => gradingService.AssignGrade(olhaOop, 150), olhaOop);
-Execute("AssignGrade(Petrenko Ivan, 60) after completion",
-    () => gradingService.AssignGrade(ivanOop, 60), ivanOop);
-Execute("EnrollStudent(Koval Olha) second time",
-    () => oop.EnrollStudent(olha), olhaOop);
-Execute("Complete(Petrenko Ivan) second time",
-    () => gradingService.Complete(ivanOop), ivanOop);
-Execute("new Student { Name = \"   \" }",
-    () => _ = new Student { Name = "   ", Email = "test@univ.edu" }, olhaOop);
-Execute("new Student { Email = \"olha.univ.edu\" }",
-    () => _ = new Student { Name = "Test", Email = "olha.univ.edu" }, olhaOop);
-Execute("new Course(credits = 0)",
-    () => _ = new Course(new CourseCode("CS", 999), "Empty", 0, new PassFailGradingStrategy()), olhaOop);
+var reports = EnrollmentReportBuilder.Build(courses.GetAll());
+Console.WriteLine($"  Report records: {reports.Count}");
 
-// 3. Numeric input with TryParse
-Header("3. Grade input with TryParse");
-var taras = new Student { Name = "Moroz Taras", Email = "taras@univ.edu" };
-var tarasOop = oop.EnrollStudent(taras);
-string[] inputs = ["abc", "", "120", "91.5"];
-foreach (var input in inputs)
+// 3. Save to JSON file
+Header("3. Save report to JSON");
+var storage = new JsonReportStorage(filePath, writeIndented);
+if (await TrySaveAsync(storage, reports))
 {
-    Console.WriteLine($"Input: \"{input}\"");
-    if (TryReadGrade(input, out var grade))
-    {
-        gradingService.AssignGrade(tarasOop, grade);
-        break;
-    }
+    Console.WriteLine($"  Saved {reports.Count} records, file size {new FileInfo(storage.FilePath).Length} bytes");
+    Console.WriteLine($"  Open in editor:  code \"{storage.FilePath}\"");
+    Console.WriteLine("  First lines of the file:");
+    foreach (var line in File.ReadLines(storage.FilePath).Take(9))
+        Console.WriteLine($"    {(line.Length > 100 ? line[..100] + " ..." : line)}");
 }
 
-if (!Console.IsInputRedirected)
+// 4. Read the file back and print records
+Header("4. Load report from JSON");
+var loaded = await TryLoadAsync(storage);
+if (loaded is not null)
 {
-    Console.Write("Enter a new grade for Koval Olha (or press Enter to skip): ");
-    var line = Console.ReadLine();
-    if (!string.IsNullOrWhiteSpace(line) && TryReadGrade(line, out var userGrade))
-        gradingService.AssignGrade(olhaOop, userGrade);
+    Console.WriteLine($"  {"Student",-30} {"Course",-7} {"Status",-10} {"Grade",-6} Passed");
+    foreach (var r in loaded)
+        Console.WriteLine($"  {r.StudentName,-30} {r.CourseCode,-7} {r.Status,-10} {r.FinalGrade?.ToString() ?? "-",-6} {(r.Passed ? "yes" : "no")}");
+
+    var successfullyCompleted = loaded.Count(r => r.Status == nameof(EnrollmentStatus.Completed) && r.Passed);
+    Console.WriteLine();
+    Console.WriteLine($"  Records loaded: {loaded.Count}");
+    Console.WriteLine($"  Successfully completed: {successfullyCompleted}");
 }
 
-// 4. Rethrow with throw; keeps the original stack trace
-Header("4. Rethrow with throw;");
-try
-{
-    ImportGrade("Koval Olha;8O", logger);
-}
-catch (FormatException ex)
-{
-    Console.WriteLine($"Import failed: {ex.Message}");
-    Console.WriteLine($"Stack trace still points to ParseScore: {ex.StackTrace?.Contains("ParseScore") == true}");
-}
+// 5. Error handling: missing file and broken JSON
+Header("5. Error handling");
+var dataDirectory = Path.GetDirectoryName(filePath)!;
 
-Header("Final state");
-foreach (var e in oop.Enrollments)
-    Console.WriteLine($"  {e.GetSummary()}");
-Console.WriteLine($"  GradeAssigned events in audit: {auditService.Entries.Count}");
+Console.WriteLine("Missing file:");
+await TryLoadAsync(new JsonReportStorage(Path.Combine(dataDirectory, "missing.json")));
+
+Console.WriteLine("Broken JSON:");
+var brokenPath = Path.Combine(dataDirectory, "broken.json");
+await File.WriteAllTextAsync(brokenPath, "[ { \"studentName\": \"Koval Olha\", \"courseCode\": ");
+await TryLoadAsync(new JsonReportStorage(brokenPath));
+
+Console.WriteLine();
+Console.WriteLine("Program finished without crashing.");
 
 // ---------- helpers ----------
 
-void Execute(string operation, Action action, Enrollment watched)
-{
-    var eventsBefore = auditService.Entries.Count;
-    Console.WriteLine($"Operation: {operation}");
-    try
-    {
-        action();
-        Console.WriteLine("Result: OK");
-    }
-    catch (DomainRuleViolationException ex)
-    {
-        Console.WriteLine($"Rule violated [{ex.Rule}]: {ex.Message}");
-    }
-    catch (ArgumentOutOfRangeException ex)
-    {
-        Console.WriteLine($"Error (out of range): {ex.Message}");
-    }
-    catch (ArgumentException ex)
-    {
-        Console.WriteLine($"Error (invalid argument): {ex.Message}");
-    }
-    catch (InvalidOperationException ex)
-    {
-        Console.WriteLine($"Error (invalid operation): {ex.Message}");
-    }
-    finally
-    {
-        Console.WriteLine($"Enrollment: {watched.Student}, score = {watched.Score?.ToString() ?? "-"}, status = {watched.Status}");
-        Console.WriteLine($"New GradeAssigned events: {auditService.Entries.Count - eventsBefore}");
-        Console.WriteLine();
-    }
-}
-
-static bool TryReadGrade(string? input, out decimal grade)
-{
-    if (!decimal.TryParse(input, NumberStyles.Number, CultureInfo.InvariantCulture, out grade))
-    {
-        Console.WriteLine("  Enter a valid number, e.g. 85 or 91.5");
-        return false;
-    }
-    if (grade is < Enrollment.MinScore or > Enrollment.MaxScore)
-    {
-        Console.WriteLine($"  Grade must be between {Enrollment.MinScore} and {Enrollment.MaxScore}");
-        return false;
-    }
-    return true;
-}
-
-static decimal ParseScore(string text) => decimal.Parse(text, CultureInfo.InvariantCulture);
-
-static void ImportGrade(string line, Action<string> log)
+static async Task<bool> TrySaveAsync(JsonReportStorage storage, IReadOnlyCollection<EnrollmentReport> reports)
 {
     try
     {
-        var parts = line.Split(';');
-        ParseScore(parts[1]);
+        await storage.SaveAsync(reports);
+        return true;
     }
-    catch (FormatException)
+    catch (UnauthorizedAccessException ex)
     {
-        log($"Import: score in \"{line}\" has wrong format, passing the error up");
-        throw;
+        Console.WriteLine($"  No access to file: {ex.Message}");
     }
+    catch (IOException ex)
+    {
+        Console.WriteLine($"  File error: {ex.Message}");
+    }
+    return false;
+}
+
+static async Task<List<EnrollmentReport>?> TryLoadAsync(JsonReportStorage storage)
+{
+    try
+    {
+        return await storage.LoadAsync();
+    }
+    catch (FileNotFoundException ex)
+    {
+        Console.WriteLine($"  Error: file not found -> {ex.FileName}");
+    }
+    catch (JsonException ex)
+    {
+        Console.WriteLine($"  Error: invalid JSON -> {ex.Message}");
+    }
+    catch (UnauthorizedAccessException ex)
+    {
+        Console.WriteLine($"  Error: no access -> {ex.Message}");
+    }
+    catch (IOException ex)
+    {
+        Console.WriteLine($"  Error: file problem -> {ex.Message}");
+    }
+    return null;
 }
 
 static void Header(string title)
