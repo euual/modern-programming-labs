@@ -24,9 +24,11 @@ var config = new ConfigurationBuilder()
 
 var relativePath = config["Storage:FilePath"]
     ?? throw new InvalidOperationException("Storage:FilePath is not configured.");
+var writeIndented = !bool.TryParse(config["Storage:WriteIndented"], out var indented) || indented;
 var filePath = Path.Combine(AppContext.BaseDirectory, relativePath);
 
 Console.WriteLine($"  Storage:FilePath      = {relativePath}");
+Console.WriteLine($"  Storage:WriteIndented = {writeIndented}");
 Console.WriteLine($"  Full path             = {filePath}");
 
 // 2. Domain data -> report (DTO)
@@ -42,7 +44,7 @@ Console.WriteLine($"  Report records: {reports.Count}");
 
 // 3. Save to JSON file
 Header("3. Save report to JSON");
-var storage = new JsonReportStorage(filePath);
+var storage = new JsonReportStorage(filePath, writeIndented);
 if (await TrySaveAsync(storage, reports))
 {
     Console.WriteLine($"  Saved {reports.Count} records, file size {new FileInfo(storage.FilePath).Length} bytes");
