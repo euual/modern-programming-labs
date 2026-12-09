@@ -1,9 +1,7 @@
-using System.Diagnostics;
 using System.Text;
-using System.Text.Json;
-using Microsoft.Extensions.Configuration;
-using UniversityManagement.App;
-using UniversityManagement.App.External;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using UniversityManagement.App.Application;
 using UniversityManagement.Domain;
 
 Console.OutputEncoding = Encoding.UTF8;
@@ -15,120 +13,69 @@ Console.WriteLine($"Variant: {DomainInfo.Variant}");
 Console.WriteLine($"Domain: {DomainInfo.Name}");
 Console.WriteLine($".NET: {Environment.Version.Major}");
 
-// Configuration: ExternalApi section in appsettings.json
-var config = new ConfigurationBuilder()
-    .AddJsonFile(Path.Combine(AppContext.BaseDirectory, "appsettings.json"), optional: false)
-    .Build();
+var course = new Course(new CourseCode("CS", 201), "Object-Oriented Programming", 5, new PercentageGradingStrategy());
+var olha = course.EnrollStudent(new Student { Name = "Koval Olha", Email = "olha@univ.edu" });
+var ivan = course.EnrollStudent(new Student { Name = "Petrenko Ivan", Email = "ivan@univ.edu", MiddleName = "Mykolaiovych" });
 
-var baseUrl = config["ExternalApi:BaseUrl"]
-    ?? throw new InvalidOperationException("ExternalApi:BaseUrl is not configured.");
-var timeoutSeconds = int.TryParse(config["ExternalApi:TimeoutSeconds"], out var seconds) && seconds > 0
-    ? seconds
-    : 10;
-var timeout = TimeSpan.FromSeconds(timeoutSeconds);
+// 1. Composition root: all dependencies are registered here, nowhere else
+Header("1. DI container with ConsoleStudentNotifier");
+Console.WriteLine("  IStudentNotifier             -> ConsoleStudentNotifier (Singleton)");
+Console.WriteLine("  EnrollmentApplicationService -> EnrollmentApplicationService (Transient)");
 
-// University data: must stay unchanged after loading external contacts
-var courses = new InMemoryRepository<Course>();
-var students = new InMemoryRepository<Student>();
-students.AddRange(TestData.CreateStudents());
-courses.AddRange(TestData.CreateCourses());
-TestData.EnrollStudents(students.GetAll().ToList(), courses.GetAll().ToList());
-var enrollmentsBefore = courses.GetAll().Sum(c => c.Enrollments.Count);
-
-// One HttpClient for all requests
-using var httpClient = new HttpClient { BaseAddress = new Uri(baseUrl) };
-var contactsClient = new ExternalContactsClient(httpClient);
-int[] ids = [1, 2, 3];
-
-// 1. Load three contacts concurrently
-Header("1. Student contacts directory (Task.WhenAll)");
-Console.WriteLine($"API: {baseUrl}, timeout: {timeoutSeconds} s");
-Console.WriteLine("Loading external contacts...");
-
-using (var cts = new CancellationTokenSource(timeout))
+using (var host = BuildHost<ConsoleStudentNotifier>(args))
 {
-    var stopwatch = Stopwatch.StartNew();
-    var contacts = await SafeAsync("Load contacts", () => contactsClient.GetUsersAsync(ids, cts.Token));
-    stopwatch.Stop();
+    var service = host.Services.GetRequiredService<EnrollmentApplicationService>();
 
-    if (contacts is not null)
+    // 2. Successful scenario
+    Header("2. Valid grade");
+    service.AssignGrade(olha, 85);
+
+    // 3. Error scenario: Warning, grade is not changed
+    Header("3. Grade out of range");
+    try
     {
-        Console.WriteLine($"Received: {contacts.Count}");
-        Console.WriteLine($"  {"External Id",-12} | {"Name",-25} | Email");
-        foreach (var c in contacts)
-            Console.WriteLine($"  {c.Id,-12} | {c.Name,-25} | {c.Email}");
-        Console.WriteLine($"Time: {stopwatch.ElapsedMilliseconds} ms");
+        service.AssignGrade(olha, 150);
+    }
+    catch (ArgumentOutOfRangeException ex)
+    {
+            Console.WriteLine($"  Rejected by domain: {ex.Message}");
+        Console.WriteLine($"  Grade of {olha.Student} is still {olha.Score}");
     }
 }
 
-// 2. Sequential vs concurrent
-Header("2. Sequential requests vs Task.WhenAll");
-using (var cts = new CancellationTokenSource(timeout))
+// 4. Another implementation of IStudentNotifier, service code is the same
+Header("4. Same service with InMemoryStudentNotifier");
+using (var host = BuildHost<InMemoryStudentNotifier>(args))
 {
-    var sequentialTime = Stopwatch.StartNew();
-    var sequential = await SafeAsync("Sequential", () => contactsClient.GetUsersSequentiallyAsync(ids, cts.Token));
-    sequentialTime.Stop();
+    var service = host.Services.GetRequiredService<EnrollmentApplicationService>();
+    service.AssignGrade(ivan, 92);
 
-    var concurrentTime = Stopwatch.StartNew();
-    var concurrent = await SafeAsync("Task.WhenAll", () => contactsClient.GetUsersAsync(ids, cts.Token));
-    concurrentTime.Stop();
-
-    if (sequential is not null && concurrent is not null)
-    {
-        Console.WriteLine($"  3 sequential requests:      {sequentialTime.ElapsedMilliseconds,5} ms");
-        Console.WriteLine($"  3 requests with WhenAll:    {concurrentTime.ElapsedMilliseconds,5} ms");
-        Console.WriteLine("  Sequential time is roughly the sum of all requests, WhenAll is close to the slowest one.");
-        Console.WriteLine("  Results vary between runs: network delay, server load and connection reuse are different each time.");
-    }
+    var notifier = (InMemoryStudentNotifier)host.Services.GetRequiredService<IStudentNotifier>();
+    Console.WriteLine($"  Notifications stored in memory: {notifier.Notifications.Count}");
+    foreach (var n in notifier.Notifications)
+        Console.WriteLine($"    {n.Student.Email}: {n.Message}");
 }
 
-// 3. Domain data is not changed by importing contacts
-Header("3. University data after import");
-var enrollmentsAfter = courses.GetAll().Sum(c => c.Enrollments.Count);
-Console.WriteLine($"  Enrollments before: {enrollmentsBefore}, after: {enrollmentsAfter}");
-Console.WriteLine("  External contacts are reference data only: nobody was enrolled to a Course.");
-
-// 4. Error handling
-Header("4. Error handling");
-
-Console.WriteLine("Not existing user (id = 999):");
-using (var cts = new CancellationTokenSource(timeout))
-    await SafeAsync("GetUserAsync(999)", () => contactsClient.GetUserAsync(999, cts.Token));
-
-Console.WriteLine("Not existing server:");
-using (var badClient = new HttpClient { BaseAddress = new Uri("https://jsonplaceholder.invalid/") })
-using (var cts = new CancellationTokenSource(timeout))
-    await SafeAsync("GetUserAsync(1)", () => new ExternalContactsClient(badClient).GetUserAsync(1, cts.Token));
-
-Console.WriteLine("Timeout (1 ms):");
-using (var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(1)))
-    await SafeAsync("GetUsersAsync", () => contactsClient.GetUsersAsync(ids, cts.Token));
-
-Console.WriteLine();
-Console.WriteLine("Program finished without crashing.");
+Header("5. SOLID in this solution");
+Console.WriteLine("  SRP: Enrollment keeps grade rules, EnrollmentApplicationService coordinates,");
+Console.WriteLine("       notifiers only send messages, Program.cs only builds and runs.");
+Console.WriteLine("  DIP: the service depends on IStudentNotifier, not on a concrete class.");
+Console.WriteLine("  OCP: a new notifier (e.g. email) is a new class + one registration line.");
 
 // ---------- helpers ----------
 
-static async Task<T?> SafeAsync<T>(string operation, Func<Task<T>> action)
+static IHost BuildHost<TNotifier>(string[] args) where TNotifier : class, IStudentNotifier
 {
-    try
+    var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings
     {
-        return await action();
-    }
-    catch (OperationCanceledException)
-    {
-        Console.WriteLine($"  {operation}: cancelled (timeout)");
-    }
-    catch (HttpRequestException ex)
-    {
-        var status = ex.StatusCode is null ? "no response" : $"{(int)ex.StatusCode} {ex.StatusCode}";
-        Console.WriteLine($"  {operation}: HTTP error ({status}) -> {ex.Message}");
-    }
-    catch (JsonException ex)
-    {
-        Console.WriteLine($"  {operation}: invalid JSON -> {ex.Message}");
-    }
-    return default;
+        Args = args,
+        ContentRootPath = AppContext.BaseDirectory
+    });
+
+    builder.Services.AddSingleton<IStudentNotifier, TNotifier>();
+    builder.Services.AddTransient<EnrollmentApplicationService>();
+
+    return builder.Build();
 }
 
 static void Header(string title)
