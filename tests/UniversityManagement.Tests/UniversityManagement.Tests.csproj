@@ -20,6 +20,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\UniversityManagement.Domain\UniversityManagement.Domain.csproj" />
+    <ProjectReference Include="..\..\src\UniversityManagement.App\UniversityManagement.App.csproj" />
   </ItemGroup>
 
 </Project>
