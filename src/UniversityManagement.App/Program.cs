@@ -1,6 +1,7 @@
 using System.Text;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using UniversityManagement.App.Application;
 using UniversityManagement.Domain;
 
@@ -21,6 +22,7 @@ var ivan = course.EnrollStudent(new Student { Name = "Petrenko Ivan", Email = "i
 Header("1. DI container with ConsoleStudentNotifier");
 Console.WriteLine("  IStudentNotifier             -> ConsoleStudentNotifier (Singleton)");
 Console.WriteLine("  EnrollmentApplicationService -> EnrollmentApplicationService (Transient)");
+Console.WriteLine("  ILogger<T>                   -> console logger");
 
 using (var host = BuildHost<ConsoleStudentNotifier>(args))
 {
@@ -29,6 +31,7 @@ using (var host = BuildHost<ConsoleStudentNotifier>(args))
     // 2. Successful scenario
     Header("2. Valid grade");
     service.AssignGrade(olha, 85);
+    WaitForLogs();
 
     // 3. Error scenario: Warning, grade is not changed
     Header("3. Grade out of range");
@@ -38,7 +41,8 @@ using (var host = BuildHost<ConsoleStudentNotifier>(args))
     }
     catch (ArgumentOutOfRangeException ex)
     {
-            Console.WriteLine($"  Rejected by domain: {ex.Message}");
+        WaitForLogs();
+        Console.WriteLine($"  Rejected by domain: {ex.Message}");
         Console.WriteLine($"  Grade of {olha.Student} is still {olha.Score}");
     }
 }
@@ -49,6 +53,7 @@ using (var host = BuildHost<InMemoryStudentNotifier>(args))
 {
     var service = host.Services.GetRequiredService<EnrollmentApplicationService>();
     service.AssignGrade(ivan, 92);
+    WaitForLogs();
 
     var notifier = (InMemoryStudentNotifier)host.Services.GetRequiredService<IStudentNotifier>();
     Console.WriteLine($"  Notifications stored in memory: {notifier.Notifications.Count}");
@@ -59,7 +64,7 @@ using (var host = BuildHost<InMemoryStudentNotifier>(args))
 Header("5. SOLID in this solution");
 Console.WriteLine("  SRP: Enrollment keeps grade rules, EnrollmentApplicationService coordinates,");
 Console.WriteLine("       notifiers only send messages, Program.cs only builds and runs.");
-Console.WriteLine("  DIP: the service depends on IStudentNotifier, not on a concrete class.");
+Console.WriteLine("  DIP: the service depends on IStudentNotifier and ILogger<T>, not on concrete classes.");
 Console.WriteLine("  OCP: a new notifier (e.g. email) is a new class + one registration line.");
 
 // ---------- helpers ----------
@@ -72,11 +77,21 @@ static IHost BuildHost<TNotifier>(string[] args) where TNotifier : class, IStude
         ContentRootPath = AppContext.BaseDirectory
     });
 
+    builder.Logging.ClearProviders();
+    builder.Logging.AddSimpleConsole(options =>
+    {
+        options.SingleLine = true;
+        options.TimestampFormat = "HH:mm:ss ";
+    });
+
     builder.Services.AddSingleton<IStudentNotifier, TNotifier>();
     builder.Services.AddTransient<EnrollmentApplicationService>();
 
     return builder.Build();
 }
+
+// Console logger writes in the background; a short pause keeps the output in order
+static void WaitForLogs() => Thread.Sleep(100);
 
 static void Header(string title)
 {
